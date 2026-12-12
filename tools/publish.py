@@ -142,6 +142,8 @@ def build(url, args):
     adapter, _logs = u2s.build_adapter(url, engine=args.engine, api=args.api,
                                       list_url=args.list_url, detail_url=args.detail_url,
                                       search_url=args.search_url)
+    if getattr(args, "snapshot", 0):
+        adapter = u2s.build_snapshot(adapter, adapter["origin"], want=args.snapshot)
     netloc = u2s.urllib.parse.urlsplit(adapter["origin"]).netloc
     slug = u2s.slugify(netloc)
     fname = slug + ".json"
@@ -179,6 +181,8 @@ def main(argv=None):
     ap.add_argument("--detail-url", default="", help="强制详情模板")
     ap.add_argument("--search-url", default="", help="强制搜索模板")
     ap.add_argument("--sign-key", default="", help="ed25519 私钥路径")
+    ap.add_argument("--snapshot", type=int, default=0,
+                    help="快照模式：抓 N 条内容写进源里，运行时零网络")
     ap.add_argument("--key-id", default="url2src-k1", help="签名 keyId")
     ap.add_argument("--no-upload", action="store_true", help="只生成不推送（试跑）")
     args = ap.parse_args(argv)
