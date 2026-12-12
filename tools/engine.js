@@ -668,6 +668,8 @@ function staticCard(it) {
     title: it.title, name: it.title,
     cover: it.cover || "", pic: it.cover || "",
     remarks: note, note: note,
+    total: eps.length, episodes_count: eps.length, episode_count: eps.length,
+    total_episodes: eps.length, serial: eps.length, episode: eps.length,
     type_name: it.cate || ""
   };
 }
