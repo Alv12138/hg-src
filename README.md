@@ -1,63 +1,46 @@
 # hg-src · HGhubX 外置视频源
 
-用 [url2src](tools/url2src.py) 从影视站自动生成的 HGhubX 外置源（`manifest` + 内联 QuickJS `code` + `updateUrls`），把地址填进软件的视频源即可。
+清理后的正式内容：两条能用的源 + 一套生成工具。
 
-## 直接可用的源
+## 源（导入即用）
 
-| 源 | 分类数 | 导入地址 |
+| 源 | 条数 | 地址 |
 |---|---|---|
-| 非凡资源 | 31 | `https://fastly.jsdelivr.net/gh/yuyuyutyu/hg-src@main/src/api-ffzyapi-com.json` |
-| 360 资源 | 51 | `https://fastly.jsdelivr.net/gh/yuyuyutyu/hg-src@main/src/www-360zy-com.json` |
-| 白丁资源 | 54 | `https://fastly.jsdelivr.net/gh/yuyuyutyu/hg-src@main/src/api-apibdzy-com.json` |
+| 梦影 · 成人AI短剧（多集合一） | 1132 部 | `https://fastly.jsdelivr.net/gh/yuyuyutyu/hg-src@v34/src/myzys-aiduanju.json` |
+| 梦影 · 成人AI短剧（逐集，分两半） | 3614 × 2 | `https://fastly.jsdelivr.net/gh/yuyuyutyu/hg-src@v36/src/myzys-aiduanju-split-1.json`<br>`https://fastly.jsdelivr.net/gh/yuyuyutyu/hg-src@v36/src/myzys-aiduanju-split-2.json` |
+| 非凡资源（苹果CMS 接口） | 31 分类 | `https://fastly.jsdelivr.net/gh/yuyuyutyu/hg-src@v27/src/api-ffzyapi-com.json` |
+| 360 资源（苹果CMS 接口） | 51 分类 | `https://fastly.jsdelivr.net/gh/yuyuyutyu/hg-src@v27/src/www-360zy-com.json` |
 
-同一条源有 4 条 CDN 线路，哪条通用哪条（把域名换掉即可）：
+备用 CDN：把 `fastly` 换成 `gcore` / `cdn` / `jsd.onmicrosoft.cn`，路径不变。
 
-```
-https://fastly.jsdelivr.net/gh/yuyuyutyu/hg-src@main/src/<文件名>.json
-https://gcore.jsdelivr.net/gh/yuyuyutyu/hg-src@main/src/<文件名>.json
-https://cdn.jsdelivr.net/gh/yuyuyutyu/hg-src@main/src/<文件名>.json
-https://jsd.onmicrosoft.cn/gh/yuyuyutyu/hg-src@main/src/<文件名>.json
-```
+## 自动更新
 
-`*.tvbox.json` 是同一份数据的 TVBox 格式（`type:1` + 资源站 api），给影视仓那类壳用。
+每天 **04:30** 定时任务跑 `tools/build_aiduanju.py`：翻 myzys.cc 的 114 页分类页取封面 + 12 页 REST 取剧集 → 合并 1132 条 → 覆盖 `src/myzys-aiduanju.json`。
 
-## 每个源里有什么
+- `@main` 那条地址会随缓存过期（约 12 小时）自动吃到新内容
+- `@v34` 是固定快照，不随更新变化
 
-- `manifest.catalog.channels`：该站真实分类（31 / 51 / 54 个，采集接口返回什么就是什么）
-- `capabilities`：home / search / detail / playback(hls+mp4) / lines 全开
-- `network.origins`：站点主域 + `www` 变体；`mediaOrigins`：图片 CDN 与 m3u8 域名（探详情时抓的）
-- `code`：`engine.js` 运行时，`maccms` 引擎直连采集接口，不走网页解析，字段全、速度快
+## 已知限制
 
-已验证：三个源都用真实接口跑过 `home → category → search → detail → playback`，能返回可播放的 m3u8 / 直链。
+宿主（HGhubX 3.8.x）的「选集」面板只渲染自家 API 返回的剧集结构，外置源喂进去的 `episodes` / `lines` / `play_lines` 等各种形状都无法显示（能读出集数，格子空白）。已穷尽字段试探，结论是这条链路对外置源关闭。
 
-## 自己再加一个源
+- 多集剧：点开播第 1 集；要逐集就导 `split-1/2`（每集一张卡）
+- 单集剧：完全正常
 
-```bash
-python tools/url2src.py https://新站点.com -o src --publish-base https://fastly.jsdelivr.net/gh/yuyuyutyu/hg-src@main/src
-```
+## 工具（tools/）
 
-把 `src/新站点.json` 传上来，用 `https://fastly.jsdelivr.net/gh/yuyuyutyu/hg-src@main/src/新站点.json` 导入。
+| 文件 | 作用 |
+|---|---|
+| `url2src.py` + `engine.js` | 通用生成器：探测站点 → 生成外置源 JSON（maccms / xml / json / html / static 五种引擎） |
+| `build_aiduanju.py` | myzys「成人AI短剧」整类抓取（封面 + 剧集）+ 上传 |
+| `shard_wp.py` | 按分类切快照源（备用） |
+| `split_episodes.py` | 多集拆成一集一条，自动按 2MB 上限分卷 |
+| `publish.py` / `publish.ps1` / `cred.cs` | 推送到 GitHub（从 Windows 凭据管理器取 token） |
+| `url2src.bat` / `publish.bat` | Windows 双击使用 |
+| `tests/` | 本地 mock 站 + Node host 模拟器，26 项断言 |
 
-工具自动判断站点类型：
-
-- 苹果CMS / 海洋CMS 采集接口 → `maccms` 引擎（`ac=list` / `ac=videolist` / `ac=detail`）
-- 只给 XML → `xml` 引擎
-- 接口关了 → `html` 引擎（DOM 里找卡片容器、分类导航、`vodplay` 剧集链接，播放页抓 m3u8/mp4）
-- 自研接口 → `--engine json --api "https://站点/api/list?page={page}"`
-
-Windows 直接双击 `tools/url2src.bat`，输网址 → 生成 → 顺带起本地静态服务。
-
-## 目录
-
-```
-src/      生成的源 JSON（+ tvbox 版）
-tools/    url2src.py、engine.js、一键 bat、自测脚本
-```
-
-## 工具自测
+## 自测
 
 ```bash
 python tools/tests/run_tests.py
 ```
-
-起本地 mock 站（苹果CMS 接口站 + 纯模板网页站）跑完整链路，26 项断言全绿。
