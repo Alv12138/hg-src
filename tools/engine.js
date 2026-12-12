@@ -574,15 +574,67 @@ function detailById(id) {
     const it = staticAll().filter(function (x) { return s(x.id) === key; })[0];
     if (!it) throw new Error("详情不存在：" + key);
     const eps = (it.episodes || []).map(function (u, i) {
-      return { id: i + 1, index: i + 1, name: "第" + (i + 1) + "集", url: u, play_url: u };
+      const n = String(i + 1);
+      const nm = "第" + n + "集";
+      return {
+        id: i + 1, index: i + 1, ep: i + 1, episode: i + 1, number: i + 1,
+        num: i + 1, sort: i + 1, order: i + 1,
+        episode_id: i + 1, episode_number: i + 1, ep_id: i + 1, eid: i + 1,
+        name: n, title: n, label: n, text: n, desc: "",
+        name_cn: nm, title_cn: nm, duration: "00:00",
+        url: u, play_url: u, src: u, video_url: u, video_url_hevc: ""
+      };
     });
-    const idv = idNum(it.id);
+    if (CFG.wideKeys) {
+      /* 同一份剧集同时挂在所有可能被宿主读取的键上 */
+      const simple = (it.episodes || []).map(function (u, i) {
+        return { name: String(i + 1), url: u };
+      });
+      const maccms = (it.episodes || []).map(function (u, i) {
+        return (i + 1) + "$" + u;
+      });
+      const idv = idNum(it.id);
+      const out2 = {
+        id: idv, title: it.title, name: it.title,
+        cover: it.cover || "", pic: it.cover || "",
+        episodes: simple,
+        episode_list: simple, episodeList: simple,
+        play_list: simple, playList: simple,
+        parts: simple, videos: simple, chapters: simple,
+        series: simple, urls: simple, sources: simple, items: simple,
+        lines: [{ name: "默认", episodes: simple }],
+        play_lines: maccms, playlist: maccms,
+        linesCount: 1, total: simple.length
+      };
+      return out2;
+    }
+    const cateName = (CFG.classes && CFG.classes[0] && CFG.classes[0].name) || "";
+    const idv2 = idNum(it.id);
+    if (CFG.minimal) {
+      /* 极简形状：只有宿主最小可能需要的字段，用来排除「多余字段导致解析失败」 */
+      const minEps = (it.episodes || []).map(function (u, i) {
+        return { name: String(i + 1), url: u };
+      });
+      return {
+        id: idv2,
+        title: it.title,
+        cover: it.cover || "",
+        episodes: minEps,
+        lines: [{ name: "默认", episodes: minEps }]
+      };
+    }
+    const idv = idv2;
     return {
       id: idv, video_id: idv, vid: idv,
       title: it.title, name: it.title,
       cover: it.cover || "", pic: it.cover || "",
-      content: "",
-      lines: [{ name: "默认", episodes: eps }],
+      content: it.content || (cateName ? (cateName + " · 共" + eps.length + "集 · 来自梦影资源社") : ("共" + eps.length + "集")),
+      description: it.content || (cateName + " · 共" + eps.length + "集"),
+      tags: cateName ? [cateName] : [],
+      year: it.year || "", area: it.area || "",
+      plays: 0, likes: 0, collects: 0, comments: 0,
+      total: eps.length, episode_count: eps.length, episodes_count: eps.length,
+      lines: [{ id: 1, name: "默认", title: "默认", episodes: eps }],
       episodes: eps,
       linesCount: 1
     };
@@ -871,7 +923,9 @@ function playback(input) {
   else if (/\.mp4(\?|$)/i.test(url)) kind = "mp4";
   else if (/\.flv(\?|$)/i.test(url)) kind = "flv";
   if (!kind) kind = "hls";
-  return {
+  if (CFG.playMode === "hls") kind = "hls";
+  if (CFG.playMode === "mp4") kind = "mp4";
+  const out = {
     id: idNum(id),
     url: url,
     video_url: url,
@@ -880,9 +934,16 @@ function playback(input) {
     line: lines[li].name,
     lineIndex: li + 1,
     name: cur.name,
-    index: ei + 1,
-    headers: { "User-Agent": UA, "Referer": base() + "/" }
+    index: ei + 1
   };
+  if (CFG.playMode !== "nohdr") {
+    out.headers = { "User-Agent": UA, "Referer": base() + "/" };
+  }
+  if (CFG.playMode === "streams") {
+    out.streams = { main: url, hevc: "", preview: "" };
+    out.video_url_hevc = "";
+  }
+  return out;
 }
 
 function classes() {
