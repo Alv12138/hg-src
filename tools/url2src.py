@@ -376,8 +376,10 @@ def probe_maccms(origin):
 # ==========================================================================
 # 网页结构探测
 # ==========================================================================
-CATEGORY_HREF_RE = re.compile(r"/(vodtype|vodshow|type|list|category|channel|video/list)/(\d+)", re.I)
-DETAIL_HREF_RE = re.compile(r"/(voddetail|vodplay|detail|video|movie|mv|show|info)/(\d+)", re.I)
+CATEGORY_HREF_RE = re.compile(
+    r"/(vodtype|vodshow|type|list|category|channel|video/list)/(\d+|[a-z][\w-]{2,})", re.I)
+DETAIL_HREF_RE = re.compile(r"/(voddetail|vodplay|detail|video|movie|mv|show|info|post|p)/(\d+)", re.I)
+SIMPLE_ID_HREF_RE = re.compile(r"/(\d{2,12})\.html", re.I)
 
 
 def detect_categories(root):
@@ -386,14 +388,14 @@ def detect_categories(root):
         href = a.attrs.get("href") or ""
         name = text_of(a)
         m = CATEGORY_HREF_RE.search(href)
-        if not m or not name or len(name) > 10:
+        if not m or not name or len(name) > 20:
             continue
         tid = m.group(2)
-        if tid in seen:
+        if tid in seen or tid.isdigit() and len(tid) > 6:
             continue
         seen.add(tid)
         out.append({"id": tid, "name": name, "href": href})
-    return out[:30]
+    return out[:24]
 
 
 def detect_item_selector(root):
@@ -476,20 +478,22 @@ def guess_list_template(cat_href, origin, tid):
         pre = href[:href.index("vodshow/") + len("vodshow/")]
         return pre + "{cate}--------{page}---.html"
     if re.search(r"vodtype/\d+", href):
-        base_ = re.sub(r"vodtype/\d+\.html.*$", "vodtype/{cate}.html", href)
-        return base_
-    full = re.sub(r"/%s(?=[-/_\d]|$)" % re.escape(tid), "/{cate}", href, count=1)
-    return full
+        return re.sub(r"vodtype/\d+\.html.*$", "vodtype/{cate}.html", href)
+    m = re.search(r"/category/([\w-]+)", href)
+    if m:  # WordPress 类：/category/xxx/page/2
+        pre = href[:m.start(1)]
+        return pre + "{cate}/page/{page}"
+    return re.sub(r"/%s(?=[-/_\d]|$)" % re.escape(tid), "/{cate}", href, count=1)
 
 
-def guess_search_template(root, origin):
-    """从首页搜索表单里提取搜索地址"""
+def guess_search_template(root, origin, maccms_like=False):
+    """从首页搜索表单里提取搜索地址；没表单就按站点类型给默认值"""
     form_action, field = None, None
     for form in find_all(root, "form"):
         action = form.attrs.get("action") or ""
         for inp in find_all(form, "input"):
             name = (inp.attrs.get("name") or "").strip()
-            if name.lower() in ("wd", "keyword", "kw", "q", "searchword", "key", "searchkey", "wd1"):
+            if name.lower() in ("wd", "keyword", "kw", "q", "s", "searchword", "key", "searchkey", "wd1"):
                 field = name
                 form_action = action
                 break
@@ -499,7 +503,9 @@ def guess_search_template(root, origin):
         action = urllib.parse.urljoin(origin + "/", form_action or "/")
         sep = "&" if "?" in action else "?"
         return action + sep + field + "={q}"
-    return origin + "/vodsearch/-------------.html?wd={q}"
+    if maccms_like:
+        return origin + "/vodsearch/-------------.html?wd={q}"
+    return origin + "/?s={q}"
 
 
 def detect_episode_pattern(root):
@@ -517,8 +523,19 @@ def detect_episode_pattern(root):
     return r"vodplay|/play/|#"
 
 
+def fetch_home(origin, tries=3, timeout=15):
+    """首页偶发被 CF/限速回空，重试几次"""
+    text, final, status = "", origin + "/", 0
+    for i in range(tries):
+        text, final, status, _ = http_get(origin + "/", timeout=timeout, referer=origin + "/")
+        if text and len(text) > 1500 and "Just a moment" not in text[:2000]:
+            return text, final, status
+        time.sleep(1.2)
+    return text, final, status
+
+
 def probe_html(origin):
-    text, final, status, _ = http_get(origin + "/", timeout=12, referer=origin + "/")
+    text, final, status = fetch_home(origin)
     if not text:
         return None, ["首页打不开"]
     root = parse_html(text)
@@ -533,27 +550,31 @@ def probe_html(origin):
     list_tpl = None
     if cats:
         list_tpl = guess_list_template(cats[0]["href"], origin, cats[0]["id"])
+    maccms_like = bool(re.search(r"(voddetail|vodshow|vodtype)", text, re.I))
     detail_tpl = None
+    sample_id = None
     for a in find_all(root, "a[href]"):
         href = a.attrs.get("href") or ""
-        if DETAIL_HREF_RE.search(href):
+        mm = DETAIL_HREF_RE.search(href)
+        if mm:
             detail_tpl = guess_detail_template(href, origin)
+            sample_id = mm.group(2)
             break
     if not detail_tpl:
-        detail_tpl = origin + "/voddetail/{id}.html"
-    search_tpl = guess_search_template(root, origin)
+        for a in find_all(root, "a[href]"):
+            href = a.attrs.get("href") or ""
+            sm = SIMPLE_ID_HREF_RE.search(href)
+            if sm:
+                detail_tpl = guess_detail_template(href, origin)
+                sample_id = sm.group(1)
+                break
+    if not detail_tpl:
+        detail_tpl = origin + ("/voddetail/{id}.html" if maccms_like else "/{id}.html")
+    search_tpl = guess_search_template(root, origin, maccms_like)
 
     ep_pattern = r"vodplay|/play/"
     media_hosts = []
     # 抓一个详情页确认剧集与播放域名
-    sample_id = None
-    if "{id}" in detail_tpl:
-        for a in find_all(root, "a[href]"):
-            href = a.attrs.get("href") or ""
-            mm = DETAIL_HREF_RE.search(href)
-            if mm:
-                sample_id = mm.group(2)
-                break
     if sample_id:
         durl = detail_tpl.replace("{id}", sample_id)
         dtext, _, _, _ = http_get(durl, timeout=12, referer=origin + "/")
@@ -571,6 +592,12 @@ def probe_html(origin):
                             if host and host not in media_hosts:
                                 media_hosts.append(host)
                     break
+            else:
+                # 页面里直接带 mp4/m3u8（WordPress 影视站常见）
+                for murl in re.findall(r"https?://[^\s\"'<>\\]+?\.(?:m3u8|mp4|flv)", dtext.replace("\\/", "/")):
+                    host = urllib.parse.urlsplit(murl).netloc
+                    if host and host not in media_hosts:
+                        media_hosts.append(host)
 
     adapter = {
         "engine": "html",
@@ -582,17 +609,134 @@ def probe_html(origin):
         "sel": {
             "item": [item_selector],
             "link": ["a[href]"],
-            "itemTitle": ([".module-item-title", ".title", "h3", ".name", ".vodname", "p"]),
-            "title": ["h1", ".module-info-name", ".vodh", ".video-title", "title"],
-            "cover": [".module-item-pic img", ".vodImg img", "img.lazyload", ".pic img", "img"],
+            "itemTitle": ([".item-heading a", ".item-heading", ".module-item-title", ".title", "h3", ".name", ".vodname", "p"]),
+            "title": ["h1", ".module-info-name", ".vodh", ".video-title", ".article-title", "title"],
+            "cover": [".module-item-pic img", ".vodImg img", "img.lazyload", ".item-thumbnail img", ".pic img", "img"],
             "remarks": remarks + [".module-item-text", ".pic-text", ".note", ".remarks", ".continu", ".state"],
             "episode": ["a[href]"],
-            "content": [".module-info-introduction", ".vod_content", ".content", "#content", ".desc"]
+            "content": [".module-info-introduction", ".vod_content", ".article-content", ".entry-content", ".content", "#content", ".desc"]
         },
         "mediaHosts": media_hosts,
         "siteTitle": title,
     }
     return adapter, []
+
+
+# ==========================================================================
+# 快照模式：把站点内容抓成本地数据，运行时零网络（对付超慢站/被墙站）
+# ==========================================================================
+def _node_attr(n, keys):
+    for k in keys:
+        if n.attrs.get(k):
+            return n.attrs[k]
+    return ""
+
+
+def extract_html_items(text, sel):
+    root = parse_html(text)
+    boxes = find_all(root, sel["item"][0]) if sel.get("item") else []
+    out = []
+    for box in boxes:
+        links = find_all(box, "a[href]")
+        if not links:
+            continue
+        a = links[0]
+        href = a.attrs.get("href") or ""
+        if not href or href.startswith("javascript:") or href.startswith("#"):
+            continue
+        title = a.attrs.get("title") or ""
+        if not title:
+            for s in sel.get("itemTitle", []):
+                nodes = find_all(box, s)
+                if nodes and text_of(nodes[0]):
+                    title = text_of(nodes[0])
+                    break
+        if not title:
+            title = text_of(a)
+        cover = ""
+        for s in sel.get("cover", []):
+            nodes = find_all(box, s)
+            if nodes:
+                cover = _node_attr(nodes[0], ["data-original", "data-src", "data-echo", "src"])
+                if cover:
+                    break
+        out.append({"href": href, "title": title, "cover": cover})
+    return out
+
+
+def _snapshot_detail(href, origin):
+    text, _, _, _ = http_get(href, timeout=40, referer=origin + "/")
+    if not text:
+        return None
+    media = []
+    for m in re.findall(r"https?://[^\s\"'<>\\]+?\.(?:m3u8|mp4|flv)", text.replace("\\/", "/")):
+        if m not in media:
+            media.append(m)
+    h1 = re.search(r"<h1[^>]*>([\s\S]*?)</h1>", text, re.I)
+    title = re.sub(r"<[^>]+>", "", h1.group(1)).strip() if h1 else ""
+    og = re.search(r'property=["\']og:image["\'][^>]*content=["\']([^"\']+)', text, re.I)
+    cover = og.group(1) if og else ""
+    return {"title": title, "cover": cover, "media": media}
+
+
+def build_snapshot(adapter, origin, want=24, workers=6):
+    """抓列表页拿卡片，再并发抓详情页拿 mp4/m3u8，写成 engine=static 的本地目录"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    cats = adapter.get("classes") or [{"id": "", "name": "全部"}]
+    tpl = adapter.get("list") or (origin + "/")
+    sel = adapter.get("sel") or {}
+    picks, seen = [], set()
+    for c in cats:
+        for page in range(1, 4):
+            if len(picks) >= want:
+                break
+            url = tpl.replace("{cate}", urllib.parse.quote(str(c["id"]))).replace("{page}", str(page))
+            url = re.sub(r"/page/1(?=$|\?)", "", url)
+            text, _, _, _ = http_get(url, timeout=40, referer=origin + "/")
+            if not text:
+                continue
+            for it in extract_html_items(text, sel):
+                href = urllib.parse.urljoin(url, it["href"])
+                if href in seen:
+                    continue
+                seen.add(href)
+                picks.append((str(c["id"]), href, it))
+                if len(picks) >= want:
+                    break
+        if len(picks) >= want:
+            break
+
+    def task(row):
+        cate, href, it = row
+        d = _snapshot_detail(href, origin)
+        if not d or not d["media"]:
+            return None
+        return {
+            "id": int(re.sub(r"\D", "", urllib.parse.urlsplit(href).path) or 0) or abs(hash(href)) % 10 ** 9,
+            "title": d["title"] or it["title"],
+            "cover": urllib.parse.urljoin(origin + "/", d["cover"] or it["cover"]),
+            "cate": cate,
+            "url": href,
+            "episodes": d["media"],
+        }
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+        rows = [r for r in ex.map(task, picks) if r]
+    rows.sort(key=lambda x: -x["id"])
+    hosts = list(adapter.get("mediaHosts") or [])
+    for r in rows:
+        for u2 in [r.get("cover") or ""] + list(r.get("episodes") or []):
+            net = urllib.parse.urlsplit(u2).netloc
+            if net and net not in hosts:
+                hosts.append(net)
+    adapter["mediaHosts"] = hosts
+    adapter["engine"] = "static"
+    adapter["items"] = rows
+    adapter.pop("detail", None)
+    adapter.pop("list", None)
+    adapter.pop("search", None)
+    return adapter
 
 
 # ==========================================================================
@@ -691,7 +835,7 @@ def build_adapter(url, engine="auto", api=None, list_url=None, detail_url=None,
                                          referer=origin + "/")
                 adapter["classes"] = _types_from_list(try_json(text or ""))
         if not adapter.get("classes"):
-            text, _, _, _ = http_get(origin + "/", timeout=10, referer=origin + "/")
+            text, _, _ = fetch_home(origin, tries=2)
             if text:
                 adapter["classes"] = [{"id": c["id"], "name": c["name"]}
                                       for c in detect_categories(parse_html(text))]
@@ -1068,6 +1212,8 @@ def main(argv=None):
     ap.add_argument("--sign-key", default="", help="ed25519 私钥路径（hex/base64/PEM），给了就签名")
     ap.add_argument("--key-id", default="url2src-k1", help="签名 keyId")
     ap.add_argument("--tvbox", action="store_true", help="同时输出 TVBox 格式 json")
+    ap.add_argument("--snapshot", type=int, default=0,
+                    help="快照模式：抓 N 条内容写进源里，运行时零网络（慢站/被墙站用）")
     ap.add_argument("--file", default="", help="批量：每行一个网址的文本文件")
     ap.add_argument("--serve", type=int, default=0, help="生成后在本机起静态服务，端口例如 8787")
     ap.add_argument("--quiet", action="store_true", help="只输出结果路径")
@@ -1097,6 +1243,10 @@ def main(argv=None):
         adapter, logs = build_adapter(url, engine=args.engine, api=args.api,
                                       list_url=args.list_url, detail_url=args.detail_url,
                                       search_url=args.search_url)
+        if args.snapshot:
+            if not args.quiet:
+                print("     快照模式：抓 %d 条…" % args.snapshot)
+            adapter = build_snapshot(adapter, adapter["origin"], want=args.snapshot)
         netloc = urllib.parse.urlsplit(adapter["origin"]).netloc
         slug = slugify(netloc)
         args.update_urls = args.update_url or default_update_urls(args.publish_base, slug)
