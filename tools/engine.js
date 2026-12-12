@@ -115,7 +115,7 @@ function req(url, opt) {
   const oh = opt.headers || {};
   for (const k in oh) headers[k] = oh[k];
 
-  const payload = { method: opt.method || "GET", url: url, headers: headers, timeoutMs: opt.timeout || 15000 };
+  const payload = { method: opt.method || "GET", url: url, headers: headers, timeoutMs: opt.timeout || 20000 };
   if (opt.body !== undefined && opt.body !== null) payload.body = opt.body;
 
   const res = host.fetch(payload);
@@ -144,6 +144,11 @@ function jsonOf(raw) {
 }
 
 /* ------------------------- 卡片标准化 ------------------------- */
+function idNum(v) {
+  const t = s(v);
+  return /^\d{1,15}$/.test(t) ? Number(t) : t;
+}
+
 function card(raw) {
   if (!raw || typeof raw !== "object") return null;
   const id = s(pick(raw, ["vod_id", "id", "video_id", "vid", "vodId"]));
@@ -151,9 +156,11 @@ function card(raw) {
   const title = s(pick(raw, ["vod_name", "name", "title", "vodName"]));
   const pic = s(pick(raw, ["vod_pic", "pic", "cover", "vod_pic_thumb", "pic_thumb", "vod_pic_slide"]));
   const note = s(pick(raw, ["vod_remarks", "remarks", "note", "vod_note", "state"]));
+  const idv = idNum(id);
   return {
-    id: id,
-    video_id: id,
+    id: idv,
+    video_id: idv,
+    vid: idv,
     title: title || ("视频 " + id),
     name: title || ("视频 " + id),
     cover: abs(pic),
@@ -292,7 +299,7 @@ function macLines(raw) {
       }
       url = url.trim();
       if (!url) continue;
-      eps.push({ name: clean(name) || ("第" + (eps.length + 1) + "集"), url: abs(url) });
+      eps.push({ id: eps.length + 1, index: eps.length + 1, name: clean(name) || ("第" + (eps.length + 1) + "集"), url: abs(url), play_url: abs(url) });
     }
     if (!eps.length) continue;
     lines.push({ name: clean(froms[i]) || ("线路" + (lines.length + 1)), episodes: eps });
@@ -319,8 +326,9 @@ function macDetail(id) {
   const lines = macLines(raw);
   const out = {};
   for (const k in base0) out[k] = base0[k];
-  out.id = s(id);
-  out.video_id = s(id);
+  out.id = idNum(id);
+  out.video_id = idNum(id);
+  out.vid = idNum(id);
   out.lines = lines;
   out.episodes = lines.length ? lines[0].episodes : [];
   out.content = clean(pick(raw, ["vod_content", "content", "des", "vod_blurb"])) || base0.content || "";
@@ -391,10 +399,11 @@ function htmlItems(html) {
     const cover = coverNodes.length ? nodeAttr(coverNodes[0], ["data-original", "data-src", "data-echo", "src", "data-lazy-src"]) : "";
     const noteNodes = nodesBy(inner, "remarks");
     const note = noteNodes.length ? nodeText(noteNodes[0]) : "";
-    const id = idFromHref(href);
+    const id = idNum(idFromHref(href));
     const item = {
       id: id,
       video_id: id,
+      vid: id,
       title: title || id,
       name: title || id,
       cover: abs(cover),
@@ -441,7 +450,9 @@ function listUrl(cate, page) {
   const p = String(num(page, 1));
   const c = s(cate) || (CFG.classes && CFG.classes[0] ? s(CFG.classes[0].id) : "");
   if (!tpl) return base() + "/";
-  return tpl.split("{cate}").join(encodeURIComponent(c)).split("{page}").join(p);
+  let out = tpl.split("{cate}").join(encodeURIComponent(c)).split("{page}").join(p);
+  if (p === "1") out = out.replace(/\/page\/1\/?$/, "").replace(/\/page\/1(\?)/, "$1");
+  return out;
 }
 
 function searchUrl(keyword, page) {
@@ -458,6 +469,17 @@ function guessPages(html, page) {
     if (t && /^\d{1,4}$/.test(t) && n > max) max = n;
   }
   return Math.max(max, num(page, 1));
+}
+
+function allMedia(html) {
+  const text = s(html).replace(/\\\//g, "/");
+  const out = [];
+  const re = /(https?:\/\/[^"'\s<>\\]+?\.(?:m3u8|mp4|flv)(?:\?[^"'\s<>\\]*)?)/gi;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (out.indexOf(m[1]) < 0) out.push(m[1]);
+  }
+  return out;
 }
 
 function htmlDetail(id) {
@@ -477,12 +499,22 @@ function htmlDetail(id) {
     const href = nodeAttr(epNodes[i], ["href", "data-href"]);
     if (!href || /^javascript:/i.test(href)) continue;
     if (pattern && !(new RegExp(pattern, "i")).test(href)) continue;
-    eps.push({ name: nodeText(epNodes[i]) || nodeAttr(epNodes[i], ["title"]) || ("第" + (eps.length + 1) + "集"), url: abs(href) });
+    const name = nodeText(epNodes[i]) || nodeAttr(epNodes[i], ["title"]) || ("第" + (eps.length + 1) + "集");
+    eps.push({ id: eps.length + 1, index: eps.length + 1, name: name, url: abs(href), play_url: abs(href) });
   }
-  const lines = eps.length ? [{ name: "默认", episodes: eps }] : [{ name: "默认", episodes: [{ name: "正片", url: url }] }];
+  if (!eps.length) {
+    /* 页面里没有剧集链接（WordPress 类站点常见）：直接把页面里的 mp4/m3u8 拆成一集集 */
+    const medias = allMedia(html);
+    for (let i = 0; i < medias.length; i += 1) {
+      eps.push({ id: i + 1, index: i + 1, name: "第" + (i + 1) + "集", url: medias[i], play_url: medias[i] });
+    }
+  }
+  const lines = eps.length ? [{ name: "默认", episodes: eps }] : [{ name: "默认", episodes: [{ id: 1, index: 1, name: "正片", url: url, play_url: url }] }];
+  const idv = idNum(id);
   return {
-    id: s(id),
-    video_id: s(id),
+    id: idv,
+    video_id: idv,
+    vid: idv,
     title: title || s(id),
     name: title || s(id),
     cover: abs(cover),
@@ -537,6 +569,24 @@ function mediaFromPage(pageUrl) {
 
 /* --------------------------- 详情缓存 --------------------------- */
 function detailById(id) {
+  if (CFG.engine === "static") {
+    const key = s(id);
+    const it = staticAll().filter(function (x) { return s(x.id) === key; })[0];
+    if (!it) throw new Error("详情不存在：" + key);
+    const eps = (it.episodes || []).map(function (u, i) {
+      return { id: i + 1, index: i + 1, name: "第" + (i + 1) + "集", url: u, play_url: u };
+    });
+    const idv = idNum(it.id);
+    return {
+      id: idv, video_id: idv, vid: idv,
+      title: it.title, name: it.title,
+      cover: it.cover || "", pic: it.cover || "",
+      content: "",
+      lines: [{ name: "默认", episodes: eps }],
+      episodes: eps,
+      linesCount: 1
+    };
+  }
   if (CFG.engine === "html") return htmlDetail(id);
   if (CFG.engine === "json") return jsonDetail(id);
   return macDetail(id);
@@ -604,6 +654,32 @@ function jsonDetail(id) {
   return { id: s(id), video_id: s(id), title: c.title, name: c.title, cover: c.cover, pic: c.pic, content: c.content, lines: lines, episodes: lines.length ? lines[0].episodes : [], linesCount: lines.length };
 }
 
+/* ============================ 快照模式 ============================ */
+function staticAll() {
+  return Array.isArray(CFG.items) ? CFG.items : [];
+}
+
+function staticCard(it) {
+  const eps = it.episodes || [];
+  const note = eps.length > 1 ? ("全" + eps.length + "集") : "";
+  const idv = idNum(it.id);
+  return {
+    id: idv, video_id: idv, vid: idv,
+    title: it.title, name: it.title,
+    cover: it.cover || "", pic: it.cover || "",
+    remarks: note, note: note,
+    type_name: it.cate || ""
+  };
+}
+
+function staticPage(list, page, size) {
+  const total = list.length;
+  const pages = Math.max(1, Math.ceil(total / size));
+  const p = Math.max(1, Math.min(pages, page));
+  const slice = list.slice((p - 1) * size, p * size);
+  return { items: slice.map(staticCard), pagination: { page: p, pages: pages, size: size, total: total } };
+}
+
 /* ============================ 导出接口 ============================ */
 function channels() {
   let classes = [];
@@ -620,8 +696,21 @@ function channels() {
 
 function home() {
   const chs = channels();
+  if (CFG.engine === "static") {
+    const all = staticAll();
+    const first = staticPage(all, 1, 60);
+    return {
+      channels: chs,
+      items: first.items,
+      sections: [{ id: "newest", title: "最新更新", items: first.items }],
+      pagination: first.pagination
+    };
+  }
   if (CFG.engine === "html") {
-    const html = req(base() + "/");
+    let html = "";
+    try { html = req(base() + "/"); } catch (e) {
+      return { channels: chs, items: [], sections: [], pagination: { page: 1, pages: 1, size: 0, total: 0 } };
+    }
     const items = htmlItems(html);
     return {
       channels: chs,
@@ -657,8 +746,15 @@ function category(input) {
   input = input || {};
   const cate = s(input.cate);
   const page = num(input.page, 1);
+  if (CFG.engine === "static") {
+    const rows = staticAll().filter(function (it) { return !cate || s(it.cate) === cate; });
+    return staticPage(rows.length ? rows : staticAll(), page, 30);
+  }
   if (CFG.engine === "html") {
-    const html = req(listUrl(cate, page));
+    let html = "";
+    try { html = req(listUrl(cate, page)); } catch (e) {
+      return { items: [], pagination: { page: page, pages: 1, size: 0, total: 0 } };
+    }
     const items = htmlItems(html);
     return { items: items, pagination: { page: page, pages: guessPages(html, page), size: items.length, total: items.length } };
   }
@@ -686,10 +782,26 @@ function search(input) {
   const keyword = s(input.q || input.wd || input.keyword || input.key || "");
   const page = num(input.page, 1);
   if (!keyword) return { items: [], pagination: { page: 1, pages: 0, size: 0, total: 0 } };
+  if (CFG.engine === "static") {
+    const kw = keyword.toLowerCase();
+    const rows = staticAll().filter(function (it) {
+      return s(it.title).toLowerCase().indexOf(kw) >= 0;
+    });
+    return staticPage(rows, page, 30);
+  }
   if (CFG.engine === "html") {
-    const html = req(searchUrl(keyword, page));
-    const items = htmlItems(html);
-    return { items: items, pagination: { page: page, pages: guessPages(html, page), size: items.length, total: items.length } };
+    const cands = [searchUrl(keyword, page),
+                   base() + "/?s=" + encodeURIComponent(keyword),
+                   base() + "/vodsearch/-------------.html?wd=" + encodeURIComponent(keyword)];
+    for (let i = 0; i < cands.length; i += 1) {
+      let html = "";
+      try { html = req(cands[i]); } catch (e) { continue; }
+      const items = htmlItems(html);
+      if (items.length) {
+        return { items: items, pagination: { page: page, pages: guessPages(html, page), size: items.length, total: items.length } };
+      }
+    }
+    return { items: [], pagination: { page: page, pages: 0, size: 0, total: 0 } };
   }
   let list = { items: [], page: page, pages: 1, total: 0, size: 0 };
   if (CFG.engine === "json") {
@@ -707,7 +819,14 @@ function detail(input) {
   input = input || {};
   const id = s(input.id || input.video_id || input.vid);
   if (!id) throw new Error("缺少视频 id");
-  return detailById(id);
+  const d = detailById(id);
+  /* 详情顺手进缓存：播放时就不用再抓一次（慢站很关键） */
+  try {
+    cacheSet("detail:" + CFG.engine + ":" + id,
+      { id: d.id, title: d.title, cover: d.cover, lines: d.lines, episodes: d.episodes, content: d.content },
+      CACHE_TTL);
+  } catch (e) { /* 忽略 */ }
+  return d;
 }
 
 function playback(input) {
@@ -751,6 +870,7 @@ function playback(input) {
   else if (/\.flv(\?|$)/i.test(url)) kind = "flv";
   if (!kind) kind = "hls";
   return {
+    id: idNum(id),
     url: url,
     video_url: url,
     play_url: url,
