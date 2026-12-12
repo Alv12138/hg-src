@@ -679,6 +679,79 @@ def _snapshot_detail(href, origin):
     return {"title": title, "cover": cover, "media": media}
 
 
+def wp_enum(origin, limit):
+    """WordPress 站点：用 REST 快速枚举文章（比一页页扒 HTML 快几十倍）"""
+    out, page = [], 1
+    while len(out) < limit and page <= 60:
+        url = "%s/wp-json/wp/v2/posts?per_page=100&page=%d&_fields=id,title,link" % (origin, page)
+        text, _, status, _ = http_get(url, timeout=45, referer=origin + "/")
+        if not text or not text.strip().startswith("["):
+            break
+        try:
+            arr = json.loads(text)
+        except Exception:
+            break
+        if not isinstance(arr, list) or not arr:
+            break
+        for p in arr:
+            title = p.get("title", {}).get("rendered", "") if isinstance(p.get("title"), dict) else str(p.get("title", ""))
+            out.append({"id": p.get("id"), "title": re.sub(r"<[^>]+>", "", title).strip(),
+                        "href": p.get("link") or ""})
+            if len(out) >= limit:
+                break
+        page += 1
+    return [x for x in out if x["id"] and x["href"]]
+
+
+def wp_rest_rows(origin, want=500):
+    """WordPress REST：一次拿 100 篇的正文，直接从 video-url 里抠剧集，比抓页面快几十倍"""
+    rows, media_map, page = [], {}, 1
+    while len(rows) < want and page <= 40:
+        url = ("%s/wp-json/wp/v2/posts?per_page=100&page=%d"
+               "&_fields=id,title,content,featured_media,link") % (origin, page)
+        text, _, status, _ = http_get(url, timeout=90, referer=origin + "/")
+        if not text or not text.strip().startswith("["):
+            break
+        try:
+            arr = json.loads(text)
+        except Exception:
+            break
+        if not isinstance(arr, list) or not arr:
+            break
+        fids = [p.get("featured_media") for p in arr if p.get("featured_media")]
+        if fids:
+            inc = ",".join(str(x) for x in fids[:100])
+            mt, _, _, _ = http_get(
+                "%s/wp-json/wp/v2/media?include=%s&per_page=100&_fields=id,source_url" % (origin, inc),
+                timeout=60, referer=origin + "/")
+            try:
+                for m in json.loads(mt or "[]"):
+                    media_map[m.get("id")] = m.get("source_url", "")
+            except Exception:
+                pass
+        for p in arr:
+            html = ((p.get("content") or {}).get("rendered") or "")
+            eps = []
+            for u2 in re.findall(r"https?://[^\s\"'<>\\]+?\.(?:m3u8|mp4|flv)", html.replace("\\/", "/")):
+                if u2 not in eps:
+                    eps.append(u2)
+            if not eps:
+                continue
+            raw_title = (p.get("title") or {}).get("rendered") or ""
+            rows.append({
+                "id": p.get("id"),
+                "title": re.sub(r"<[^>]+>", "", raw_title).strip(),
+                "cover": media_map.get(p.get("featured_media"), ""),
+                "cate": "",
+                "url": p.get("link", ""),
+                "episodes": eps,
+            })
+            if len(rows) >= want:
+                break
+        page += 1
+    return rows
+
+
 def build_snapshot(adapter, origin, want=24, workers=6):
     """抓列表页拿卡片，再并发抓详情页拿 mp4/m3u8，写成 engine=static 的本地目录"""
     from concurrent.futures import ThreadPoolExecutor
@@ -687,13 +760,48 @@ def build_snapshot(adapter, origin, want=24, workers=6):
     tpl = adapter.get("list") or (origin + "/")
     sel = adapter.get("sel") or {}
     picks, seen = [], set()
+
+    # 优先走 WP REST（快）；拿不到再退回扒页面
+    rest_rows = []
+    if adapter.get("engine") == "html":
+        try:
+            rest_rows = wp_rest_rows(origin, want)
+        except Exception:
+            rest_rows = []
+    if len(rest_rows) >= 10:
+        hosts = list(adapter.get("mediaHosts") or [])
+        for r in rest_rows:
+            for u2 in [r.get("cover") or ""] + list(r.get("episodes") or []):
+                net = urllib.parse.urlsplit(u2).netloc
+                if net and net not in hosts:
+                    hosts.append(net)
+        adapter["mediaHosts"] = hosts
+        adapter["engine"] = "static"
+        adapter["items"] = sorted(rest_rows, key=lambda x: -int(x["id"] or 0))
+        adapter["classes"] = [{"id": "all", "name": "全部"}]
+        adapter.pop("detail", None)
+        adapter.pop("list", None)
+        adapter.pop("search", None)
+        return adapter
+
+    quick = []
+    if adapter.get("engine") == "html":
+        quick = wp_enum(origin, want)
+    if quick:
+        for x in quick:
+            picks.append(("", x["href"], {"href": x["href"], "title": x["title"], "cover": ""}))
+            seen.add(x["href"])
+        adapter["classes"] = [{"id": "all", "name": "全部"}]
+
     for c in cats:
-        for page in range(1, 4):
+        if len(picks) >= want:
+            break
+        for page in range(1, 7):
             if len(picks) >= want:
                 break
             url = tpl.replace("{cate}", urllib.parse.quote(str(c["id"]))).replace("{page}", str(page))
             url = re.sub(r"/page/1(?=$|\?)", "", url)
-            text, _, _, _ = http_get(url, timeout=40, referer=origin + "/")
+            text, _, _, _ = http_get(url, timeout=45, referer=origin + "/")
             if not text:
                 continue
             for it in extract_html_items(text, sel):
@@ -704,8 +812,6 @@ def build_snapshot(adapter, origin, want=24, workers=6):
                 picks.append((str(c["id"]), href, it))
                 if len(picks) >= want:
                     break
-        if len(picks) >= want:
-            break
 
     def task(row):
         cate, href, it = row
